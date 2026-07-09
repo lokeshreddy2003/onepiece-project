@@ -25,7 +25,7 @@ function IslandPanel({
   onClose: () => void;
   player: any;
 }) {
-  const { updateIslandBossProgress } = useStore();
+  const { updateIslandBossProgress, islands, updateIslands } = useStore();
   const isCompleted = island.completed;
   const isCurrent = island.isCurrent;
   const isLocked = !island.unlocked;
@@ -55,13 +55,10 @@ function IslandPanel({
       completed: bossProgress >= Math.max(1, bossTarget),
     };
 
-    const store = (window as any).lrpg_store_ref;
-    if (store) {
-      const nextIslands = store.islands.map((is: Island) => 
-        is.name === island.name ? { ...is, bossBattle: updatedBoss } : is
-      );
-      store.updateIslands(nextIslands);
-    }
+    const nextIslands = islands.map((is: Island) => 
+      is.name === island.name ? { ...is, bossBattle: updatedBoss } : is
+    );
+    updateIslands(nextIslands);
     setIsEditingBoss(false);
   };
 
@@ -368,13 +365,6 @@ export default function IslandTimeline() {
   const [selectedIsland, setSelectedIsland] = useState<{ island: Island; index: number } | null>(null);
   const [filter, setFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
   const scrollRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    (window as any).lrpg_store_ref = store;
-    return () => {
-      delete (window as any).lrpg_store_ref;
-    };
-  }, [store]);
 
   // Cinematic Sailing Modal State
   const [cinematicIsland, setCinematicIsland] = useState<string | null>(null);

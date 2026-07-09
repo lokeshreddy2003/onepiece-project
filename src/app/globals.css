@@ -141,3 +141,52 @@ body {
   from { opacity: 0; transform: translateY(12px) scale(0.97); }
   to   { opacity: 1; transform: translateY(0)    scale(1);    }
 }
+
+@keyframes compass-float {
+  0%, 100% { transform: translate(-50%, -50%) rotate(0deg) translateY(0); }
+  50%       { transform: translate(-50%, -52%) rotate(2.5deg) translateY(-5px); }
+}
+
+@keyframes wave-float {
+  0%, 100% { transform: translateY(0); }
+  50%       { transform: translateY(-4px); }
+}
+
+@keyframes treasure-sparkle {
+  0%, 100% { filter: drop-shadow(0 0 2px rgba(201, 168, 76, 0.4)) brightness(1); }
+  50%       { filter: drop-shadow(0 0 12px rgba(201, 168, 76, 0.9)) brightness(1.25); }
+}
+
+/* ── Custom Utility Classes ── */
+.animate-compass-float {
+  animation: compass-float 8s ease-in-out infinite;
+}
+
+.animate-wave-float {
+  animation: wave-float 6s ease-in-out infinite;
+}
+
+.animate-sparkle {
+  animation: treasure-sparkle 3s ease-in-out infinite;
+}
+
+/* ── Keyboard Focus Outlines ── */
+*:focus-visible {
+  outline: 2px solid var(--accent-gold) !important;
+  outline-offset: 4px !important;
+  box-shadow: 0 0 0 4px rgba(201, 168, 76, 0.25) !important;
+}
+
+/* ── Reduced Motion Support ── */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-delay: -1ms !important;
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    background-attachment: scroll !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+  }
+}
+

@@ -12,7 +12,7 @@ const inputCls = 'w-full bg-background border border-border-strong rounded-xl px
 const labelCls = 'block text-[10px] font-bold tracking-[0.15em] uppercase text-foreground-muted mb-1.5';
 
 export default function SettingsPage() {
-  const { player, updateCaptain, setProfilePhoto, islands, updateIslands, goals, updateGoals, missions, updateMission, visions, updateVisions } = useStore();
+  const { player, updateCaptain, setProfilePhoto, islands, updateIslands, goals, updateGoals, missions, updateMission, visions, updateVisions, logout } = useStore();
   const fileRef = useRef<HTMLInputElement>(null);
 
   // Form states for Wanted Poster
@@ -1355,6 +1355,16 @@ export default function SettingsPage() {
                     </div>
                     <Button variant="ghost" size="md" className="text-danger hover:bg-danger/10 border border-danger/25 text-xs font-bold" onClick={handleRestoreDefaults}>
                       Restore defaults
+                    </Button>
+                  </div>
+
+                  <div className="pt-4 border-t border-border flex justify-between items-center">
+                    <div>
+                      <h4 className="text-xs font-bold text-foreground">Leave the Ship</h4>
+                      <p className="text-[10px] text-foreground-muted mt-0.5">Sign out of your active captain session securely.</p>
+                    </div>
+                    <Button variant="ghost" size="md" className="text-danger hover:bg-danger/10 border border-danger/25 text-xs font-bold" onClick={logout}>
+                      Sign Out
                     </Button>
                   </div>
                 </div>

@@ -1,6 +1,16 @@
 'use client';
-import React, { createContext, useContext, useCallback, useState, useEffect } from 'react';
-import { StorageService } from '@/services/StorageService';
+import React, { createContext, useContext, useCallback, useState, useEffect, useMemo } from 'react';
+import { createClient } from '@/utils/supabase/client';
+import type { User } from '@supabase/supabase-js';
+import { PlayerRepository } from '@/repositories/PlayerRepository';
+import { SettingsRepository } from '@/repositories/SettingsRepository';
+import { TaskRepository } from '@/repositories/TaskRepository';
+import { GoalRepository } from '@/repositories/GoalRepository';
+import { JourneyRepository } from '@/repositories/JourneyRepository';
+import { TimelineRepository } from '@/repositories/TimelineRepository';
+import { CollectionRepository } from '@/repositories/CollectionRepository';
+import { RewardRepository } from '@/repositories/RewardRepository';
+import { StorageMigrationService } from '@/services/StorageMigrationService';
 import { EventPipeline } from '@/services/EventPipeline';
 import { TaskEngine } from '@/services/TaskEngine';
 import { JourneyService } from '@/services/JourneyService';
@@ -44,68 +54,38 @@ import type {
 
 // ─── Default Player Profile Creator (Migration Safe) ──────────────────────────
 const getInitialPlayer = (): PlayerProfile => {
-  const saved = StorageService.get<PlayerProfile | null>('lrpg_player_profile', null);
-  if (saved) {
-    // Dynamically self-migrate missing legacy fields
-    const updated: PlayerProfile = {
-      ...saved,
-      chronicle: saved.chronicle || [],
-      sagas: saved.sagas || INITIAL_SAGAS,
-      pirateKingWeights: saved.pirateKingWeights || DEFAULT_PIRATE_KING_WEIGHTS,
-      crewRank: saved.crewRank || 'Super Rookie',
-      unlockedShips: saved.unlockedShips || ['Going Merry'],
-      activeShip: saved.activeShip || 'Going Merry',
-      settings: {
-        themeMode: saved.settings?.themeMode || 'dark',
-        emailAlerts: saved.settings?.emailAlerts ?? true,
-        pushAlerts: saved.settings?.pushAlerts ?? false,
-        dailyBriefingEnabled: saved.settings?.dailyBriefingEnabled ?? true,
-        lastBriefingShownDate: saved.settings?.lastBriefingShownDate,
-      }
-    };
-    return updated;
-  }
-
-  // Backward compatibility migration from V2.2/2.3 keys
-  const captain = StorageService.get<CaptainProfile>('lrpg_captain', INITIAL_CAPTAIN);
-  const photo = StorageService.get<string | null>('lrpg_photo', null);
-  const haki = StorageService.get<HakiSkill[]>('lrpg_haki', INITIAL_HAKI);
-  const fruits = StorageService.get<DevilFruit[]>('lrpg_fruits', DEVIL_FRUITS);
-  const weapons = StorageService.get<LegendaryWeapon[]>('lrpg_weapons', LEGENDARY_WEAPONS);
-  const achievements = StorageService.get<Achievement[]>('lrpg_achievements', INITIAL_ACHIEVEMENTS);
-
-  const migrated: PlayerProfile = {
-    name: captain.name,
-    title: captain.title,
-    crewName: captain.crewName || 'Straw Hat Crew',
-    level: captain.level,
-    totalXP: captain.totalXP,
-    nextLevelXP: captain.nextLevelXP,
-    cumulativeXP: captain.cumulativeXP,
-    bounty: captain.bounty,
-    currentIsland: captain.currentIsland,
-    streak: captain.streak,
-    nextGoal: captain.nextGoal,
-    haki: haki,
+  return {
+    name: INITIAL_CAPTAIN.name,
+    title: INITIAL_CAPTAIN.title,
+    crewName: INITIAL_CAPTAIN.crewName || 'Straw Hat Crew',
+    level: INITIAL_CAPTAIN.level,
+    totalXP: INITIAL_CAPTAIN.totalXP,
+    nextLevelXP: INITIAL_CAPTAIN.nextLevelXP,
+    cumulativeXP: INITIAL_CAPTAIN.cumulativeXP,
+    bounty: INITIAL_CAPTAIN.bounty,
+    currentIsland: INITIAL_CAPTAIN.currentIsland,
+    streak: INITIAL_CAPTAIN.streak,
+    nextGoal: INITIAL_CAPTAIN.nextGoal,
+    haki: INITIAL_HAKI,
     reputation: {
       observationRate: 33,
       armamentRate: 33,
       conquerorRate: 34,
       dominantStyle: 'Balanced Explorer'
     },
-    stats: captain.stats || {
+    stats: INITIAL_CAPTAIN.stats || {
       tasksCreated: 0,
       tasksCompleted: 0,
       completionRate: 0,
-      currentStreak: captain.streak,
-      longestStreak: captain.streak,
+      currentStreak: INITIAL_CAPTAIN.streak,
+      longestStreak: INITIAL_CAPTAIN.streak,
       averageDailyXP: 0
     },
     collections: {
-      devilFruits: fruits,
-      weapons: weapons,
-      achievements: achievements,
-      unlockedTitles: [captain.title]
+      devilFruits: DEVIL_FRUITS,
+      weapons: LEGENDARY_WEAPONS,
+      achievements: INITIAL_ACHIEVEMENTS,
+      unlockedTitles: [INITIAL_CAPTAIN.title]
     },
     settings: {
       themeMode: 'dark',
@@ -113,7 +93,7 @@ const getInitialPlayer = (): PlayerProfile => {
       pushAlerts: false,
       dailyBriefingEnabled: true
     },
-    profilePhoto: photo,
+    profilePhoto: null,
     chronicle: [],
     sagas: INITIAL_SAGAS,
     pirateKingWeights: DEFAULT_PIRATE_KING_WEIGHTS,
@@ -121,9 +101,6 @@ const getInitialPlayer = (): PlayerProfile => {
     unlockedShips: ['Going Merry'],
     activeShip: 'Going Merry'
   };
-
-  StorageService.set('lrpg_player_profile', migrated);
-  return migrated;
 };
 
 // ─── Store Shape ──────────────────────────────────────────────────────────────
@@ -143,6 +120,8 @@ interface StoreState {
   goals: Goal[];
   habits: Habit[];
   visions: LifeVision[];
+  user: User | null;
+  authLoading: boolean;
 }
 
 interface StoreActions {
@@ -177,6 +156,8 @@ interface StoreActions {
   updateHabits: (nextHabits: Habit[]) => void;
   // Visions
   updateVisions: (nextVisions: LifeVision[]) => void;
+  // Auth
+  logout: () => Promise<void>;
 }
 
 type Store = StoreState & StoreActions;
@@ -184,16 +165,35 @@ type Store = StoreState & StoreActions;
 const StoreContext = createContext<Store | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  // --- Initialize state from StorageService ---
+  // --- Repositories Initialization ---
+  const repos = useMemo(() => {
+    const supabase = createClient();
+    return {
+      player: new PlayerRepository(supabase),
+      settings: new SettingsRepository(supabase),
+      task: new TaskRepository(supabase),
+      goal: new GoalRepository(supabase),
+      journey: new JourneyRepository(supabase),
+      timeline: new TimelineRepository(supabase),
+      collection: new CollectionRepository(supabase),
+      reward: new RewardRepository(supabase)
+    };
+  }, []);
+
+  // --- Initialize state from default catalog models ---
   const [player, setPlayerState] = useState<PlayerProfile>(getInitialPlayer);
-  const [missions, setMissionsState] = useState<Mission[]>(() => StorageService.get('lrpg_missions', INITIAL_MISSIONS));
-  const [bosses, setBossesState] = useState<WeeklyBoss[]>(() => StorageService.get('lrpg_bosses', WEEKLY_BOSSES));
-  const [islands, setIslandsState] = useState<Island[]>(() => StorageService.get('lrpg_islands', ALL_ISLANDS));
-  const [logEntries, setLogEntriesState] = useState<LogEntry[]>(() => StorageService.get('lrpg_log', []));
-  const [goals, setGoalsState] = useState<Goal[]>(() => StorageService.get('lrpg_goals', INITIAL_GOALS));
-  const [habits, setHabitsState] = useState<Habit[]>(() => StorageService.get('lrpg_habits', INITIAL_HABITS));
-  const [visions, setVisionsState] = useState<LifeVision[]>(() => StorageService.get('lrpg_visions', INITIAL_VISIONS));
+  const [missions, setMissionsState] = useState<Mission[]>(INITIAL_MISSIONS);
+  const [bosses, setBossesState] = useState<WeeklyBoss[]>(WEEKLY_BOSSES);
+  const [islands, setIslandsState] = useState<Island[]>(ALL_ISLANDS);
+  const [logEntries, setLogEntriesState] = useState<LogEntry[]>([]);
+  const [goals, setGoalsState] = useState<Goal[]>(INITIAL_GOALS);
+  const [habits, setHabitsState] = useState<Habit[]>(INITIAL_HABITS);
+  const [visions, setVisionsState] = useState<LifeVision[]>(INITIAL_VISIONS);
   const [toast, setToast] = useState<ToastState | null>(null);
+  
+  // Auth states
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
 
   // Helper to compile complete AppState
   const getAppState = useCallback((): AppState => ({
@@ -208,93 +208,435 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }), [player, missions, bosses, islands, logEntries, goals, habits, visions]);
 
   // Synchronizers that update state and write to StorageService
+  // Synchronizers that update state and write to Supabase via Repositories
   const setPlayer = useCallback((val: PlayerProfile | ((prev: PlayerProfile) => PlayerProfile)) => {
     setPlayerState(prev => {
       const next = val instanceof Function ? val(prev) : val;
-      StorageService.set('lrpg_player_profile', next);
+      
+      // If authenticated, sync update back to Supabase (non-blocking)
+      if (user) {
+        Promise.all([
+          repos.player.updateProfile(user.id, {
+            name: next.name,
+            active_title: next.title,
+            crew_name: next.crewName,
+            level: next.level,
+            total_xp: next.totalXP,
+            next_level_xp: next.nextLevelXP,
+            cumulative_xp: next.cumulativeXP,
+            bounty: next.bounty,
+            streak: next.streak,
+            next_goal: next.nextGoal,
+            crew_rank: next.crewRank,
+            active_ship: next.activeShip,
+            profile_photo: next.profilePhoto,
+          }),
+          repos.settings.updateSettings(user.id, {
+            theme_mode: next.settings?.themeMode || 'dark',
+            email_alerts: next.settings?.emailAlerts ?? true,
+            push_alerts: next.settings?.pushAlerts ?? false,
+            daily_briefing_enabled: next.settings?.dailyBriefingEnabled ?? true,
+            last_briefing_shown_date: next.settings?.lastBriefingShownDate || null,
+          })
+        ]).catch(console.error);
+      }
+
       return next;
     });
-  }, []);
+  }, [user, repos]);
 
   const setMissions = useCallback((val: Mission[] | ((prev: Mission[]) => Mission[])) => {
     setMissionsState(prev => {
       const next = val instanceof Function ? val(prev) : val;
-      StorageService.set('lrpg_missions', next);
+      if (user) {
+        Promise.all(next.map(async mission => {
+          try {
+            await repos.task.updateMission(user.id, mission.id, mission);
+          } catch {
+            await repos.task.addMission(user.id, mission);
+          }
+        })).catch(console.error);
+      }
       return next;
     });
-  }, []);
+  }, [user, repos]);
 
   const setBosses = useCallback((val: WeeklyBoss[] | ((prev: WeeklyBoss[]) => WeeklyBoss[])) => {
     setBossesState(prev => {
       const next = val instanceof Function ? val(prev) : val;
-      StorageService.set('lrpg_bosses', next);
+      if (user) {
+        Promise.all(next.map(async boss => {
+          try {
+            await repos.journey.updateWeeklyBoss(user.id, boss.id, boss);
+          } catch {
+            await repos.journey.addWeeklyBoss(user.id, boss);
+          }
+        })).catch(console.error);
+      }
       return next;
     });
-  }, []);
+  }, [user, repos]);
 
   const setIslands = useCallback((val: Island[] | ((prev: Island[]) => Island[])) => {
     setIslandsState(prev => {
       const next = val instanceof Function ? val(prev) : val;
-      StorageService.set('lrpg_islands', next);
+      if (user) {
+        Promise.all(next.map(async island => {
+          if (island.unlocked) {
+            await repos.journey.unlockIsland(user.id, island.name);
+            await repos.journey.updateIslandProgress(user.id, island.name, {
+              is_current: island.isCurrent,
+              completed: island.completed,
+              boss_current_progress: island.bossBattle?.currentProgress || 0,
+              boss_completed: island.bossBattle?.completed || false
+            });
+          }
+        })).catch(console.error);
+      }
       return next;
     });
-  }, []);
+  }, [user, repos]);
 
   const setLogEntries = useCallback((val: LogEntry[] | ((prev: LogEntry[]) => LogEntry[])) => {
     setLogEntriesState(prev => {
       const next = val instanceof Function ? val(prev) : val;
-      StorageService.set('lrpg_log', next);
+      if (user) {
+        Promise.all(next.map(async entry => {
+          try {
+            await repos.player.updateLog(user.id, entry.id, entry);
+          } catch {
+            await repos.player.addLog(user.id, entry);
+          }
+        })).catch(console.error);
+      }
       return next;
     });
-  }, []);
+  }, [user, repos]);
 
   const setGoals = useCallback((val: Goal[] | ((prev: Goal[]) => Goal[])) => {
     setGoalsState(prev => {
       const next = val instanceof Function ? val(prev) : val;
-      StorageService.set('lrpg_goals', next);
+      if (user) {
+        Promise.all(next.map(async goal => {
+          try {
+            await repos.goal.updateGoal(user.id, goal.id, goal);
+          } catch {
+            await repos.goal.addGoal(user.id, goal);
+          }
+          await Promise.all((goal.milestones || []).map(async milestone => {
+            try {
+              await repos.goal.updateMilestone(milestone.id, milestone);
+            } catch {
+              await repos.goal.addMilestone(milestone);
+            }
+          }));
+        })).catch(console.error);
+      }
       return next;
+    });
+  }, [user, repos]);
+
+  const setHabits = useCallback((val: Habit[] | ((prev: Habit[]) => Habit[])) => {
+    setHabitsState(prev => {
+      return val instanceof Function ? val(prev) : val;
+    });
+  }, []);
+
+  const setVisions = useCallback((val: LifeVision[] | ((prev: LifeVision[]) => LifeVision[])) => {
+    setVisionsState(prev => {
+      return val instanceof Function ? val(prev) : val;
     });
   }, []);
 
   const updateGoals = useCallback((nextGoals: Goal[]) => {
     setGoals(nextGoals);
-  }, [setGoals]);
-
-  const setHabits = useCallback((val: Habit[] | ((prev: Habit[]) => Habit[])) => {
-    setHabitsState(prev => {
-      const next = val instanceof Function ? val(prev) : val;
-      StorageService.set('lrpg_habits', next);
-      return next;
-    });
-  }, []);
+    if (user) {
+      Promise.all(nextGoals.map(async goal => {
+        try {
+          await repos.goal.updateGoal(user.id, goal.id, goal);
+        } catch {
+          await repos.goal.addGoal(user.id, goal);
+        }
+        await Promise.all((goal.milestones || []).map(async milestone => {
+          try {
+            await repos.goal.updateMilestone(milestone.id, milestone);
+          } catch {
+            await repos.goal.addMilestone(milestone);
+          }
+        }));
+      })).catch(console.error);
+    }
+  }, [user, repos, setGoals]);
 
   const updateHabits = useCallback((nextHabits: Habit[]) => {
     setHabits(nextHabits);
-  }, [setHabits]);
-
-  const setVisions = useCallback((val: LifeVision[] | ((prev: LifeVision[]) => LifeVision[])) => {
-    setVisionsState(prev => {
-      const next = val instanceof Function ? val(prev) : val;
-      StorageService.set('lrpg_visions', next);
-      return next;
-    });
-  }, []);
+    if (user) {
+      Promise.all(nextHabits.map(async habit => {
+        try {
+          await repos.task.updateHabit(user.id, habit.id, habit);
+        } catch {
+          await repos.task.addHabit(user.id, habit);
+        }
+      })).catch(console.error);
+    }
+  }, [user, repos, setHabits]);
 
   const updateVisions = useCallback((nextVisions: LifeVision[]) => {
     setVisions(nextVisions);
-  }, [setVisions]);
+    if (user) {
+      Promise.all(nextVisions.map(async vision => {
+        try {
+          await repos.goal.updateVision(user.id, vision.id, vision);
+        } catch {
+          await repos.goal.addVision(user.id, vision);
+        }
+      })).catch(console.error);
+    }
+  }, [user, repos, setVisions]);
+
+  // ─── SUPABASE AUTHENTICATION SYSTEM ──────────────────────────────────────────
+
+  useEffect(() => {
+    const supabase = createClient();
+
+    const fetchProfile = async (userId: string) => {
+      try {
+        const migrationResult = await StorageMigrationService.checkAndMigrate(userId, repos);
+        if (migrationResult && migrationResult.performed) {
+          const totalCount = 
+            migrationResult.missionsMigrated + 
+            migrationResult.goalsMigrated + 
+            migrationResult.visionsMigrated + 
+            migrationResult.bossesMigrated + 
+            migrationResult.logsMigrated + 
+            migrationResult.habitsMigrated + 
+            migrationResult.unlocksMigrated;
+          
+          setToast({
+            title: '⛵ Sailing to the Cloud!',
+            message: `Successfully migrated ${totalCount} entries (Missions: ${migrationResult.missionsMigrated}, Goals: ${migrationResult.goalsMigrated}, Logs: ${migrationResult.logsMigrated}) to your remote crew ledger.`,
+            visible: true
+          });
+        }
+
+        const [
+          profileData,
+          settingsData,
+          hakiSkillsData,
+          missionsData,
+          goalsData,
+          visionsData,
+          islandsCatalogData,
+          islandProgressData,
+          weeklyBossesData,
+          collectiblesCatalogData,
+          playerUnlocksData,
+          logEntriesData,
+          chronicleData,
+          habitsData
+        ] = await Promise.all([
+          repos.player.fetchProfile(userId),
+          repos.settings.fetchSettings(userId),
+          repos.player.fetchHakiSkills(userId),
+          repos.task.fetchMissions(userId),
+          repos.goal.fetchGoals(userId),
+          repos.goal.fetchVisions(userId),
+          repos.timeline.fetchIslandsCatalog(),
+          repos.journey.fetchJourneyProgress(userId),
+          repos.journey.fetchWeeklyBosses(userId),
+          repos.collection.fetchCollectiblesCatalog(),
+          repos.collection.fetchPlayerUnlocks(userId),
+          repos.player.fetchLogs(userId),
+          repos.player.fetchChronicle(userId),
+          repos.task.fetchHabits(userId)
+        ]);
+
+        if (profileData) {
+          // 1. Merge Islands Progress
+          const mergedIslands = islandsCatalogData.map(island => {
+            const progress = islandProgressData.find((ip: any) => ip.island_id === island.name || ip.island_id === island.xpRequirement.toString());
+            // Fallback match by name
+            const progressMatch = progress || islandProgressData.find((ip: any) => ip.island_id === island.name);
+            return {
+              ...island,
+              unlocked: progressMatch ? progressMatch.unlocked : (island.name === 'Foosha Village'),
+              isCurrent: progressMatch ? progressMatch.is_current : (island.name === 'Foosha Village'),
+              completed: progressMatch ? progressMatch.completed : false,
+              bossBattle: {
+                ...island.bossBattle,
+                currentProgress: progressMatch ? progressMatch.boss_current_progress : 0,
+                completed: progressMatch ? progressMatch.boss_completed : false
+              }
+            };
+          });
+
+          // 2. Merge Collectibles Treasury
+          const unlockedIds = new Set(playerUnlocksData.map((u: any) => u.collectible_id));
+          
+          const devilFruits = collectiblesCatalogData
+            .filter((c: any) => c.type === 'Devil Fruit')
+            .map((c: any) => ({
+              name: c.name,
+              japaneseName: c.japanese_name || '',
+              unlockCondition: c.unlock_condition,
+              locked: !unlockedIds.has(c.id),
+              description: c.description,
+              category: c.category as any,
+              obtainedDate: playerUnlocksData.find((u: any) => u.collectible_id === c.id)?.obtained_date
+            }));
+
+          const weapons = collectiblesCatalogData
+            .filter((c: any) => c.type === 'Weapon')
+            .map((c: any) => ({
+              name: c.name,
+              rarity: c.rarity as any,
+              unlockCondition: c.unlock_condition,
+              locked: !unlockedIds.has(c.id),
+              type: c.category || 'Sword',
+              obtainedDate: playerUnlocksData.find((u: any) => u.collectible_id === c.id)?.obtained_date,
+              description: c.description
+            }));
+
+          const achievements = collectiblesCatalogData
+            .filter((c: any) => c.type === 'Achievement')
+            .map((c: any) => ({
+              id: c.id,
+              title: c.name,
+              description: c.description,
+              badge: c.default_icon,
+              progress: unlockedIds.has(c.id) ? 100 : 0,
+              unlocked: unlockedIds.has(c.id),
+              category: c.category as any
+            }));
+
+          const unlockedTitles = collectiblesCatalogData
+            .filter((c: any) => c.type === 'Title' && unlockedIds.has(c.id))
+            .map((c: any) => ({
+              name: c.name,
+              description: c.description,
+              unlockCondition: c.unlock_condition,
+              unlockRule: c.unlock_condition,
+              obtainedDate: playerUnlocksData.find((u: any) => u.collectible_id === c.id)?.obtained_date || new Date().toISOString().split('T')[0],
+              locked: false
+            }));
+
+          // 3. Compile Player Profile
+          const compiledPlayer: PlayerProfile = {
+            name: profileData.name,
+            level: profileData.level || 1,
+            totalXP: profileData.total_xp || 0,
+            nextLevelXP: profileData.next_level_xp || 1000,
+            cumulativeXP: profileData.cumulative_xp || 0,
+            bounty: Number(profileData.bounty || 0),
+            currentIsland: profileData.current_island_id || 'Foosha Village',
+            streak: profileData.streak || 0,
+            title: profileData.active_title || 'Rookie',
+            nextGoal: profileData.next_goal || 'Reach the Grand Line',
+            crewName: profileData.crew_name || 'Straw Hat Crew',
+            crewRank: profileData.crew_rank || 'Rookie',
+            activeShip: profileData.active_ship || 'Going Merry',
+            profilePhoto: profileData.profile_photo,
+            settings: {
+              themeMode: settingsData?.theme_mode || 'dark',
+              emailAlerts: settingsData?.email_alerts ?? true,
+              pushAlerts: settingsData?.push_alerts ?? false,
+              dailyBriefingEnabled: settingsData?.daily_briefing_enabled ?? true,
+              lastBriefingShownDate: settingsData?.last_briefing_shown_date || undefined
+            },
+            haki: (hakiSkillsData || []).map((h: any) => ({
+              name: h.name as any,
+              level: h.level,
+              currentXP: h.current_xp,
+              nextLevelXP: h.next_level_xp,
+              description: h.description || '',
+              currentTitle: h.current_title || '',
+              nextTitle: h.next_title || ''
+            })),
+            reputation: {
+              observationRate: 33,
+              armamentRate: 33,
+              conquerorRate: 34,
+              dominantStyle: 'Balanced Explorer'
+            },
+            stats: {
+              tasksCreated: missionsData.length,
+              tasksCompleted: missionsData.filter(m => m.completed).length,
+              completionRate: missionsData.length > 0 ? Math.round((missionsData.filter(m => m.completed).length / missionsData.length) * 100) : 0,
+              currentStreak: profileData.streak || 0,
+              longestStreak: profileData.streak || 0,
+              averageDailyXP: 0
+            },
+            collections: {
+              devilFruits,
+              weapons,
+              achievements,
+              unlockedTitles
+            },
+            sagas: INITIAL_SAGAS,
+            pirateKingWeights: DEFAULT_PIRATE_KING_WEIGHTS,
+            unlockedShips: ['Going Merry'],
+            chronicle: chronicleData
+          };
+
+          setPlayerState(compiledPlayer);
+          setMissionsState(missionsData);
+          setGoalsState(goalsData);
+          setVisionsState(visionsData);
+          setIslandsState(mergedIslands);
+          setBossesState(weeklyBossesData.length > 0 ? weeklyBossesData : WEEKLY_BOSSES);
+          setLogEntriesState(logEntriesData);
+          setHabitsState(habitsData);
+        }
+      } catch (err) {
+        console.error('[Store] Failed to load client data package:', err);
+      }
+    };
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session?.user) {
+        setUser(session.user);
+        fetchProfile(session.user.id).finally(() => setAuthLoading(false));
+      } else {
+        setAuthLoading(false);
+      }
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (session?.user) {
+        setUser(session.user);
+        fetchProfile(session.user.id).finally(() => setAuthLoading(false));
+      } else {
+        setUser(null);
+        setAuthLoading(false);
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const logout = useCallback(async () => {
+    const supabase = createClient();
+    await supabase.auth.signOut();
+    setUser(null);
+    window.location.href = '/login';
+  }, []);
+
 
   // --- Run repeatable resets on mount ---
   useEffect(() => {
-    const lastCheckedISO = StorageService.get<string | undefined>('lrpg_last_reset_checked', undefined);
+    const lastCheckedISO = player.settings?.lastBriefingShownDate;
     const checkResult = TaskEngine.checkAndResetRepeatable(missions, lastCheckedISO);
 
     if (checkResult.resetPerformed) {
       setMissions(checkResult.missions);
+      if (user) {
+        repos.settings.updateSettings(user.id, { last_briefing_shown_date: checkResult.nextCheckedISO }).catch(console.error);
+      }
       console.log('[StoreProvider] Executed daily/weekly/monthly task repeat resets.');
     }
-    StorageService.set('lrpg_last_reset_checked', checkResult.nextCheckedISO);
-  }, [missions, setMissions]);
+  }, [missions, setMissions, player.settings, user, repos]);
 
   // --- Actions ---
 
@@ -346,7 +688,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setMissions(nextState.missions);
     setPlayer(nextState.player);
     setGoals(nextState.goals);
-  }, [missions, getAppState, setMissions, setPlayer, setGoals]);
+    if (user) {
+      repos.task.deleteMission(user.id, id).catch(console.error);
+    }
+  }, [missions, getAppState, setMissions, setPlayer, setGoals, user, repos]);
 
   const toggleMission = useCallback((id: string) => {
     const result = EventPipeline.handleTaskToggle(getAppState(), id);
@@ -433,7 +778,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteBoss = useCallback((id: string) => {
     setBosses(prev => prev.filter(b => String(b.id) !== String(id)));
-  }, [setBosses]);
+    if (user) {
+      repos.journey.deleteWeeklyBoss(user.id, id).catch(console.error);
+    }
+  }, [setBosses, user, repos]);
 
   // Haki
   const updateHaki = useCallback((name: HakiSkill['name'], patch: Partial<HakiSkill>) => {
@@ -507,7 +855,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteLogEntry = useCallback((id: string) => {
     setLogEntries(prev => prev.filter(e => String(e.id) !== String(id)));
-  }, [setLogEntries]);
+    if (user) {
+      repos.player.deleteLog(user.id, id).catch(console.error);
+    }
+  }, [setLogEntries, user, repos]);
 
   // Backward compatible values exposed
   const value: Store = {
@@ -526,6 +877,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     goals,
     habits,
     visions,
+    user,
+    authLoading,
     updateCaptain,
     setProfilePhoto,
     addMission,
@@ -547,6 +900,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     updateGoals,
     updateHabits,
     updateVisions,
+    logout,
   };
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

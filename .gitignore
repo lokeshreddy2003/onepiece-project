@@ -55,3 +55,6 @@ next-env.d.ts
 .DS_Store
 ehthumbs.db
 Desktop.ini
+
+# Supabase CLI temp files
+supabase/.temp/
